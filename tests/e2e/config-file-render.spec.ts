@@ -53,6 +53,9 @@ async function startAnnotate(root: string, target: string): Promise<{ child: Chi
     PATH: process.env.PATH ?? '',
     HOME: root,
     PLANNOTATOR_RELAY_URL: 'http://127.0.0.1:9',
+    PLANNOTATOR_FEEDBACK_URL: 'http://127.0.0.1:9/feedback',
+    PLANNOTATOR_ACCOUNT_URL: 'http://127.0.0.1:9',
+    NO_ANON_PING: '1',
     PLANNOTATOR_DATA_DIR: join(root, 'data'),
     PLANNOTATOR_READY_FILE: readyFile,
     PLANNOTATOR_BROWSER: NO_BROWSER,
@@ -139,6 +142,52 @@ test('a .toml opened on its own is one TOML code block, and a line in it takes a
     await expect(page.locator('[data-annotation-panel] [data-annotation-id]')).toHaveCount(1);
     await expect(page.locator('[data-annotation-panel]')).toContainText(COMMENT);
     await expect(documentCode(page).locator('mark')).toContainText('localhost:5432');
+  } finally {
+    await context.close();
+    await stop(child, url);
+    await removeInboxScratch(root);
+  }
+});
+
+test('an aligned YAML document can wrap long lines and still take a comment', async ({ browser }) => {
+  expect(existsSync(binary), `build the binary first: ${binary}`).toBe(true);
+  const root = inboxScratch('plannotator-code-wrap-e2e-');
+  mkdirSync(join(root, 'data'), { recursive: true });
+  const yaml = 'key:  aligned\nlabel: "' + 'long descriptive text '.repeat(45) + 'ENDTARGET"\n';
+  writeFileSync(join(root, 'data.yaml'), yaml);
+  const { child, url } = await startAnnotate(root, join(root, 'data.yaml'));
+  const context = await browser.newContext({ viewport: { width: 1200, height: 900 } });
+  try {
+    await context.addCookies(SEEN_COOKIES.map(([name, value]) => ({ name: name!, value: value!, url })));
+    const page = await context.newPage();
+    await page.goto(url);
+    const code = documentCode(page);
+    await expect(code).toHaveClass(/language-yaml/);
+    await expect(code.locator('span[style]').first()).toBeAttached();
+    const wrap = page.getByRole('button', { name: 'Wrap lines' });
+    const overflow = () => code.evaluate(el => {
+      const pre = el.parentElement!;
+      return pre.scrollWidth > pre.clientWidth + 1;
+    });
+    await expect(wrap).toHaveAttribute('aria-pressed', 'false');
+    await expect.poll(overflow).toBe(true);
+    await wrap.focus();
+    await page.keyboard.press('Space');
+    await expect(wrap).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(overflow).toBe(false);
+    expect(await code.textContent()).toBe(yaml);
+
+    await selectInCode(page, 'ENDTARGET');
+    await page.locator('button[title="Comment"]').click();
+    const composer = page.locator('[data-comment-popover]');
+    await composer.getByPlaceholder('Add a comment...').fill(COMMENT);
+    await composer.getByRole('button', { name: /^(Save|Add)$/ }).click();
+    await expect(page.locator('[data-annotation-panel] [data-annotation-id]')).toHaveCount(1);
+    await expect(code.locator('mark')).toContainText('ENDTARGET');
+    await wrap.click();
+    await expect.poll(overflow).toBe(true);
+    await expect(code.locator('mark')).toContainText('ENDTARGET');
+    expect(await code.textContent()).toBe(yaml);
   } finally {
     await context.close();
     await stop(child, url);

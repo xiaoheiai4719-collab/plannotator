@@ -200,6 +200,24 @@ describe.if(hasDom)('Viewer: a whole-file code document names the commented copy
     expect(exported).not.toContain('(line 2)');
   });
 
+  test('wrapping an aligned code document preserves a comment on its second repeated value', async () => {
+    const source = 'a:  aligned\n  ' + QUOTE + '\nb: ' + 'long value '.repeat(50) + '\n  ' + QUOTE + '\n';
+    const blocks = parserModule!.codeDocumentBlocks(source, 'yaml');
+    const { container, added } = await mountViewer(blocks, source);
+    await highlighted(container);
+    const code = codeOf(container);
+    const wrap = container.querySelector<HTMLButtonElement>('button[aria-label="Wrap lines"]')!;
+    expect(code.hasAttribute('data-keep-layout')).toBe(true);
+    await act(async () => wrap.click());
+    expect(code.hasAttribute('data-keep-layout')).toBe(false);
+    await selectAt(code, source.lastIndexOf(QUOTE), QUOTE.length);
+    await comment('Change only this value.');
+    expect(added).toHaveLength(1);
+    expect(added[0]!.originalText).toBe(QUOTE);
+    expect(added[0]!.startOffset).toBe(source.lastIndexOf(QUOTE));
+    expect(parserModule!.exportAnnotations(blocks, added)).toContain(`(line 4) Feedback on: "${QUOTE}"`);
+  });
+
   test('Ask AI on the second copy names line 4', async () => {
     const { container, asked } = await mountViewer(codeBlocks(), YAML);
     await highlighted(container);

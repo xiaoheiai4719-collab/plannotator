@@ -15,6 +15,7 @@ interface CodeBlockProps {
 
 export const CodeBlock: React.FC<CodeBlockProps> = ({ block, onHover, onLeave }) => {
   const [copied, setCopied] = useState(false);
+  const [wrapOverride, setWrapOverride] = useState<boolean | undefined>();
   const containerRef = useRef<HTMLDivElement>(null);
   const codeRef = useRef<HTMLElement>(null);
   const fenceTheme = useFenceTheme();
@@ -45,6 +46,12 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ block, onHover, onLeave })
 
   // Build className for code element
   const codeClassName = codeBlockClassName(block.language);
+  // Whole-file data documents can contain intentional column alignment or long
+  // prose values. Let the reader override the heuristic without changing the
+  // text or the layout of ordinary Markdown fences.
+  const isCodeDocument = typeof block.contentStartLine === 'number';
+  const autoWrap = !codeBlockKeepsLayout(block.content);
+  const wrapLines = isCodeDocument ? wrapOverride ?? autoWrap : autoWrap;
   // A host's tools beside Copy (CodeBlockFrame.ts); none: the block as it always was.
   const Frame = useContext(CodeBlockFrameContext);
 
@@ -79,9 +86,23 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ block, onHover, onLeave })
       onMouseLeave={onLeave}
       {...sourceLineAttrs(block)}
     >
-      {tools ? (
+      {tools || isCodeDocument ? (
         <div className="absolute top-2 right-2 z-10 flex items-center gap-1" data-code-tools="">
           {tools}
+          {isCodeDocument && (
+            <button
+              type="button"
+              title="Wrap lines"
+              aria-label="Wrap lines"
+              aria-pressed={wrapLines}
+              onClick={() => setWrapOverride(!wrapLines)}
+              className={`annotation-exclude select-none p-1.5 rounded-md hover:bg-muted hover:text-foreground ${wrapLines ? 'bg-muted text-foreground' : 'bg-muted/80 text-muted-foreground'}`}
+            >
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 6h18M3 12h14a3 3 0 0 1 0 6h-2m0 0 2-2m-2 2 2 2M3 18h8" />
+              </svg>
+            </button>
+          )}
           {copyButton(false)}
         </div>
       ) : (
@@ -92,7 +113,7 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ block, onHover, onLeave })
         <code
           ref={codeRef}
           className={codeClassName}
-          data-keep-layout={codeBlockKeepsLayout(block.content) ? '' : undefined}
+          data-keep-layout={wrapLines ? undefined : ''}
         >{block.content}</code>
       </pre>
     </div>
