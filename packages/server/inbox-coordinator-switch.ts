@@ -15,7 +15,7 @@
  * told, when it runs (never started for it), with the hand-off's own notice.
  */
 import type { InboxComposeProject, InboxLaunchRecord, InboxMessage, InboxProject, InboxRun } from "@plannotator/core/inbox-types";
-import { INBOX_HOST_NAMES, inboxHandoffOwner, inboxLaunchInOrca, inboxLaunchInT3 } from "@plannotator/core/inbox-types";
+import { INBOX_HOST_NAMES, inboxHandoffOwner, inboxLaunchInOrca, inboxLaunchInT3, parseInboxSessionRef } from "@plannotator/core/inbox-types";
 import { isInboxCloudHost } from "@plannotator/core/inbox-cloud";
 import { isLiveCoordinator, isLiveEntry } from "@plannotator/shared/inbox/coordinator";
 import type { InboxCoordinator, InboxCoordinatorSwitching } from "@plannotator/shared/inbox/coordinator-types";
@@ -108,13 +108,20 @@ export function createCoordinatorSwitch(deps: CoordinatorSwitchDeps) {
   });
 
   const toRunning = (c: InboxCoordinator, session: string, key: string | undefined) => {
-    const refused = refusalFor(c, session);
+    const sessions = deps.sessions().flatMap((group) => group.sessions);
+    const exact = sessions.find((s) => s.session === session);
+    const ref = parseInboxSessionRef(session);
+    const qualified = ref?.host ? sessions.find((s) => s.host === ref.host && s.session === ref.session) : undefined;
+    // T3's bare ids can themselves contain colons. Keep exact bare ids
+    // working, but never silently pick between a bare and a qualified match.
+    if (exact && qualified && exact.session !== qualified.session) throw new InboxError("validation_error", "That session names two running agents. Use an unambiguous session from coordinator agents.", { field: "session" });
+    const found = exact ?? qualified;
+    const refused = refusalFor(c, found?.session ?? session);
     if (refused) throw refused;
-    const found = deps.sessions().flatMap((group) => group.sessions).find((s) => s.session === session && !s.inbox_off && !isInboxCloudHost(s.host));
-    if (!found) throw new InboxError("session_not_live", "That agent isn't running here now. Pick another, or start a new one.");
+    if (!found || found.inbox_off || isInboxCloudHost(found.host)) throw new InboxError("session_not_live", "That agent isn't running here now. Pick another, or start a new one.");
     const waiting = waitingOf(c);
     if (waiting) cancelNote(waiting.note);
-    store.switchCoordinatorAgent(c.thread_id, { ...noteFor(c, { host: found.host, session }, store.threadOwner(c.thread_id)), ...(key ? { idempotency_key: key } : {}) });
+    store.switchCoordinatorAgent(c.thread_id, { ...noteFor(c, { host: found.host, session: found.session }, store.threadOwner(c.thread_id)), ...(key ? { idempotency_key: key } : {}) });
   };
 
   const toNew = async (c: InboxCoordinator, asked: Record<string, unknown>, key: string | undefined) => {

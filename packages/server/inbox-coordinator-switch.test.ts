@@ -29,6 +29,8 @@ import { FAKE, fakeLaunchHost } from "../../tests/helpers/fake-launch-host";
 import { startInboxServer, type InboxServer } from "./inbox";
 import { agentAuthor } from "./inbox-mcp-read";
 import { realProcessTimeout } from "../../tests/helpers/real-process-timeout";
+import { runInboxCoordinatorCommand } from "../../apps/hook/server/inbox-coordinator-command";
+import { localRouteFetch } from "../../apps/hook/server/inbox-route-fetch";
 realProcessTimeout();
 
 const restore: (() => void)[] = [];
@@ -212,6 +214,74 @@ describe("to an agent already running", () => {
     // An agent that reads the chat does not take the note for the person's words.
     const readAs = (id: string) => agentAuthor(w.store.message(id)!.author, null, w.store.message(id)!.coordinator_note).kind;
     expect([readAs(note.id), readAs(unread.id)]).toEqual(["agent", "person"]);
+  });
+
+  test("a qualified T3 session switches exactly once, and a wrong host leaves the chat alone", async () => {
+    const w = await world();
+    const { chat } = await withRunningCoordinator(w);
+    const target = "mcp:2b7e9c41-5d3a-4f68-9a0b-1c2d3e4f5a6b";
+    await w.poll(target, "t3");
+    // A bare id may have colons. An explicitly wrong host must not fall back
+    // to the running agent with the same underlying id.
+    const before = w.store.threadMessageIds(chat.id).length;
+    expect((await w.switchTo({ session: `claude-code:${target}` })).code).toBe("session_not_live");
+    expect(w.store.threadMessageIds(chat.id)).toHaveLength(before);
+    expect(w.store.threadOwner(chat.id)?.session).toBe(OLD);
+
+    const press = { session: `t3:${target}`, idempotency_key: "qualified" };
+    expect((await w.switchTo(press)).status).toBe(200);
+    expect(w.store.threadOwner(chat.id)).toMatchObject({ host: "t3", session: target });
+    const after = w.store.threadMessageIds(chat.id).length;
+    expect(after).toBeGreaterThan(before);
+    expect((await w.switchTo(press)).status).toBe(200);
+    expect(w.store.threadMessageIds(chat.id)).toHaveLength(after);
+    expect((await w.switchTo({ session: OLD })).status).toBe(200);
+    expect((await w.switchTo({ session: target })).status).toBe(200);
+    expect(w.store.threadOwner(chat.id)).toMatchObject({ host: "t3", session: target });
+  });
+
+  test("the coordinator command accepts a runtime-provided T3 tag", async () => {
+    const w = await world();
+    const { chat } = await withRunningCoordinator(w);
+    await w.poll(NEW, "t3");
+    await w.poll("ses-requester");
+    const out: string[] = [], err: string[] = [];
+    const code = await runInboxCoordinatorCommand(["--of", "Release week", "switch", "--to", `t3:${NEW}`], {
+      env: { PLANNOTATOR_SESSION_TAG: "claude-code:ses-requester" },
+      coordinatorOn: () => true,
+      ensureRunning: async () => { throw new Error("the test Inbox is running"); },
+      fetchRoute: localRouteFetch(w.port(), 5_000),
+      out: (text) => { out.push(text); },
+      err: (text) => { err.push(text); },
+    });
+    expect({ code, err }).toEqual({ code: 0, err: [] });
+    expect(out.join("")).toContain("The coordinator is that agent's now.");
+    expect(w.store.threadOwner(chat.id)).toMatchObject({ host: "t3", session: NEW });
+  });
+
+  test("a valid qualifier does not select a live agent on a different host", async () => {
+    const w = await world();
+    const { chat } = await withRunningCoordinator(w);
+    await w.poll(NEW, "claude-code");
+    await w.poll("ses-disabled", "claude-code", { inbox_off: true });
+    const before = w.store.threadMessageIds(chat.id).length;
+    expect((await w.switchTo({ session: `t3:${NEW}` })).code).toBe("session_not_live");
+    expect((await w.switchTo({ session: "claude-code:ses-disabled" })).code).toBe("session_not_live");
+    expect(w.store.threadMessageIds(chat.id)).toHaveLength(before);
+    expect(w.store.threadOwner(chat.id)?.session).toBe(OLD);
+    expect((await w.switchTo({ session: `claude-code:${NEW}` })).status).toBe(200);
+    expect(w.store.threadOwner(chat.id)).toMatchObject({ host: "claude-code", session: NEW });
+  });
+
+  test("an exact colon-bearing id and a distinct qualified target do not silently switch the chat", async () => {
+    const w = await world();
+    const { chat } = await withRunningCoordinator(w);
+    await w.poll(NEW, "t3");
+    await w.poll(`t3:${NEW}`, "t3");
+    const before = w.store.threadMessageIds(chat.id).length;
+    expect((await w.switchTo({ session: `t3:${NEW}` })).code).toBe("validation_error");
+    expect(w.store.threadMessageIds(chat.id)).toHaveLength(before);
+    expect(w.store.threadOwner(chat.id)?.session).toBe(OLD);
   });
 
   test("a press sent twice is one switch, and switching back works", async () => {
