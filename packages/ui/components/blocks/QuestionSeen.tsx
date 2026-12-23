@@ -18,6 +18,8 @@ interface Props {
   /** The question's prompt: names the list of captions. */
   labelledBy: string;
   onImageClick?: (url: string, alt: string) => void;
+  /** A host that opens the whole picture list receives the exact occurrence, not just its URL. */
+  onOpenPicture?: (item: QuestionSeenItem) => void;
   /** A picture that will not load leaves the frame and becomes its row under "Based on". */
   onFailed?: (url: string) => void;
 }
@@ -38,7 +40,7 @@ type Settled = ReadonlyMap<string, 'ok' | 'failed'>;
  */
 export const QuestionSeenStage = createContext<{ el: HTMLElement; list?: HTMLElement; at?: number } | null>(null);
 
-export function QuestionSeen({ items, looks, labelledBy, onImageClick, onFailed }: Props) {
+export function QuestionSeen({ items, looks, labelledBy, onImageClick, onOpenPicture, onFailed }: Props) {
   const host = useContext(QuestionLooksHost);
   const stage = useContext(QuestionSeenStage);
   // By place in `looks`, so a picture that fails and leaves `items` moves no other caption. `want`: the caption pressed.
@@ -51,7 +53,7 @@ export function QuestionSeen({ items, looks, labelledBy, onImageClick, onFailed 
   const shownIndex = settled.has(at(want).url) ? wanted : at(last).index;
   const settle = (url: string, how: 'ok' | 'failed') => { setSettled((was) => (was.has(url) ? was : new Map(was).set(url, how))); if (how === 'failed') onFailed?.(url); };
   const press = (index: number) => { setLast(shownIndex); setWant(index); };
-  const openOf = (item: QuestionSeenItem) => host?.open?.(item.index, looks) ?? (item.clip || !onImageClick ? null : () => onImageClick(item.url, lookName(item.look)));
+  const openOf = (item: QuestionSeenItem) => host?.open?.(item.index, looks) ?? (item.clip ? null : onOpenPicture ? () => onOpenPicture(item) : onImageClick ? () => onImageClick(item.url, lookName(item.look)) : null);
 
   const layer = (index: number) => {
     const item = at(index);
@@ -75,7 +77,7 @@ export function QuestionSeen({ items, looks, labelledBy, onImageClick, onFailed 
       );
     }
     const img = (
-      <img src={item.url} alt={lookName(item.look)} decoding="async" draggable={false} className="block" style={FIT}
+      <img src={item.url} alt={lookName(item.look)} data-question-picture={onOpenPicture ? "" : undefined} decoding="async" draggable={false} className="block" style={FIT}
         onLoad={(e) => { const url = item.url; Promise.resolve(e.currentTarget.decode?.()).catch(() => {}).finally(() => settle(url, 'ok')); }}
         onError={() => settle(item.url, 'failed')} />
     );

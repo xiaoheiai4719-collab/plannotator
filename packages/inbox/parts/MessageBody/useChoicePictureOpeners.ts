@@ -2,7 +2,7 @@
 import { useCallback, useRef, type MutableRefObject } from 'react';
 import type { QuestionPictureSet } from '@plannotator/ui/components/blocks/QuestionChange';
 import type { InboxInlineImage } from '@plannotator/core/inbox-types';
-import { cardPictures, choicePictures, type LightboxPictures } from '../../choicePictures';
+import { attachmentPictureUrl, cardPictures, choicePictures, type LightboxPictures } from '../../choicePictures';
 import type { MessageBodyProps } from './types';
 
 export function useChoicePictureOpeners({
@@ -54,9 +54,17 @@ export function useChoicePictureOpeners({
   /** A picture choice's zoom: a computer's lightbox over its question's choices or its card's pictures; a phone's file viewer (a host's own `onImage` opens it its way). */
   const onZoomChoice = useCallback(
     (key: string, index: number, src: string, alt: string, card?: QuestionPictureSet) => {
-      if (onImageRef.current) return onImageClick(src, alt);
+      if (onImageRef.current || (phone && card?.showsOnly)) return onImageClick(src, alt);
       if (!phone) {
-        if (card) return show(cardPictures(card, (url) => viewOf(imageOf(url))));
+        if (card) {
+          const set = cardPictures(card, (url) => viewOf(imageOf(url)));
+          // As with other message pictures, use the captured full file, not its scaled preview.
+          if (card.showsOnly) set.pictures = set.pictures.map((p) => {
+            const kept = imageOf(p.src);
+            return kept ? { ...p, src: attachmentPictureUrl(kept.id) } : p;
+          });
+          return show(set);
+        }
         const question = messageRef.current.questions?.find((q) => q.key === key);
         const set = question && choicePictures(messageRef.current, question.choices, index, canView() ? (choice, kept) => () => viewChoice(key, choice, kept) : undefined);
         return set ? show(set) : onImageClick(src, alt);

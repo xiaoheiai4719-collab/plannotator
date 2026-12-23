@@ -21,8 +21,8 @@ import { InlineMarkdown } from '../InlineMarkdown';
 import { QuestionContext } from './QuestionContext';
 import { QuestionScenarios } from './QuestionScenarios';
 import { QuestionAssumptions } from './QuestionGoal';
-import { lookIsPicture, QuestionLooks } from './QuestionLooks';
-import { QuestionSeen, questionSeen, seenContext } from './QuestionSeen';
+import { lookIsPicture, lookName, QuestionLooks } from './QuestionLooks';
+import { QuestionSeen, questionSeen, seenContext, type QuestionSeenItem } from './QuestionSeen';
 import { Icon } from '../inbox-thread/icons';
 import { QuestionBasedOn, QuestionDetailsFold, QuestionGroupCaption, QuestionRidesOn, QuestionWhyLine, questionRidesOn } from './QuestionGroups';
 import { questionPictureSteps, type QuestionPictureSet, QuestionChangeGroups, QuestionChoiceChange, QuestionWhere, questionChoiceHasChange, type QuestionChangeHost } from './QuestionChange';
@@ -1042,8 +1042,15 @@ export const QuestionBlock: React.FC<QuestionBlockProps> = ({
     <QuestionContext id={id} markdown={markdown} imageBaseDir={imageBaseDir} onImageClick={onImageClick} onOpenLinkedDoc={onOpenLinkedDoc}
       onOpenCodeFile={onOpenCodeFile} onNavigateAnchor={onNavigateAnchor} githubRepo={githubRepo} repoHost={repoHost} />
   ) : null;
+  const seenPictures = seen.filter((item) => !item.clip);
+  const openSeenPicture = onZoomChoice && seenPictures.length > 1 ? (item: QuestionSeenItem) => {
+    const index = seenPictures.findIndex((candidate) => candidate.index === item.index);
+    if (index < 0) return;
+    const steps = seenPictures.map((picture) => ({ url: picture.url, alt: lookName(picture.look), where: '', choice: -1, place: -1 }));
+    onZoomChoice(question.key, -1, item.url, lookName(item.look), { steps, index, labels: [], showsOnly: true });
+  } : undefined;
   const contextNode = seen.length
-    ? <>{contextOf(contextFirst, contextId)}<QuestionSeen items={seen} looks={basedOnLooks!} labelledBy={promptId} onImageClick={onImageClick} onFailed={markPictureFailed} />{contextOf(contextRest, contextFirst ? `${contextId}-rest` : contextId)}</>
+    ? <>{contextOf(contextFirst, contextId)}<QuestionSeen items={seen} looks={basedOnLooks!} labelledBy={promptId} onImageClick={onImageClick} onOpenPicture={openSeenPicture} onFailed={markPictureFailed} />{contextOf(contextRest, contextFirst ? `${contextId}-rest` : contextId)}</>
     : contextOf(context, contextId);
   const assumptions = question.assumes && question.assumes.length > 0 && (
     <QuestionAssumptions

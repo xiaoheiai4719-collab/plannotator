@@ -12,18 +12,109 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { act } from 'react';
+import { resetImageSrcResolver, setImageSrcResolver } from '@plannotator/ui/components/ImageThumbnail';
+import { inboxImageSrcResolver } from './images';
 import type { InboxMessageWire } from '@plannotator/core/inbox-types';
 import { BODY, cleanup, decision, hasDom, message, mount, rerender, ROOT, rows } from './questionLooks.fixtures';
 
 const { DecisionCard } = (hasDom ? await import('./decisions/DecisionCard') : {}) as typeof import('./decisions/DecisionCard');
 const { MessageBody } = (hasDom ? await import('./parts/MessageBody/MessageBody') : {}) as typeof import('./parts/MessageBody/MessageBody');
 
-afterEach(cleanup);
+let imageServer: ReturnType<typeof Bun.serve> | null = null;
+let savedUrl = '';
+let savedMatchMedia: typeof window.matchMedia | undefined;
+afterEach(() => {
+  cleanup();
+  resetImageSrcResolver();
+  if (savedUrl) (window as unknown as { happyDOM: { setURL: (url: string) => void } }).happyDOM.setURL(savedUrl);
+  savedUrl = '';
+  imageServer?.stop(true);
+  imageServer = null;
+  if (savedMatchMedia) window.matchMedia = savedMatchMedia;
+  savedMatchMedia = undefined;
+});
 
 /** A thing's row under "Based on" by its name; pictures and recordings are drawn above the choices (QuestionSeen). */
 const row = (el: HTMLElement, name: string) => rows(el).find((r) => r.textContent!.startsWith(name))!;
 
 describe.skipIf(!hasDom)('things to look at in a thread', () => {
+  async function openMiddleShowsPicture() {
+    const GIF = Uint8Array.from(atob('R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='), (c) => c.charCodeAt(0));
+    imageServer = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response(GIF, { headers: { 'Content-Type': 'image/gif' } }) });
+    savedUrl = window.location.href;
+    (window as unknown as { happyDOM: { setURL: (url: string) => void } }).happyDOM.setURL(`http://127.0.0.1:${imageServer.port}/`);
+    setImageSrcResolver(inboxImageSrcResolver);
+    const body = [
+      '![Outside](shots/shared.png)',
+      '', ':::question', 'Which layout?', '',
+      'Shows: ![First](shots/shared.png)',
+      'Shows: ![Second](shots/shared.png)',
+      'Shows: ![Third](shots/third.png)',
+      'Shows: ![Recording](shots/clip.mp4)',
+      '', '- [ ] A', '- [ ] B', ':::',
+      '', ':::question', 'Another question?', '',
+      'Shows: ![Other card](shots/other.png)',
+      '', '- [ ] A', '- [ ] B', ':::',
+    ].join('\n');
+    const pictures = ['shared.png', 'third.png', 'other.png', 'clip.mp4'].map((name, i) =>
+      ({ id: `att_pic${i}`, ref: `shots/${name}`, name, kind: name.endsWith('.mp4') ? 'video' : 'image', size: 100 }));
+    const opened: string[] = [];
+    const el = mount(
+      <MessageBody message={{ ...message, body, inline_images: pictures } as unknown as InboxMessageWire}
+        projectRoot={ROOT} onOpenAttachment={() => {}} onOpenInlineImage={(image) => opened.push(image.id)}
+        readOnly={false} answers={new Map()} onPick={() => {}} footerFor={() => null} />,
+    );
+    const card = el.querySelector<HTMLElement>('[data-question-key]')!;
+    const captions = [...card.querySelectorAll<HTMLButtonElement>('[data-question-seen-pick]')];
+    expect(captions.map((c) => c.textContent)).toEqual(['First', 'Second', 'Third', 'Recording']);
+    const settle = async (image: HTMLImageElement) => {
+      await act(async () => { image.dispatchEvent(new Event('load')); await new Promise((done) => setTimeout(done, 0)); });
+    };
+    await settle(card.querySelector<HTMLImageElement>('[data-question-seen-frame] img')!);
+    await act(async () => captions[1]!.click());
+    const middle = card.querySelector<HTMLButtonElement>('[data-question-seen-open][data-question-look-at="1"]')!;
+    await settle(middle.querySelector('img')!);
+    middle.focus();
+    // Click the picture itself, not just the enclosing button.
+    await act(async () => middle.querySelector('img')!.click());
+    return { middle, opened };
+  }
+
+  test('a Shows picture opens the card gallery at its exact occurrence, excluding the body and other cards', async () => {
+    const { middle, opened } = await openMiddleShowsPicture();
+    const viewer = () => document.querySelector<HTMLElement>('[data-image-lightbox]');
+    const name = () => viewer()?.getAttribute('aria-label');
+    const key = (key: string) => act(async () => void window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+    expect(name()).toBe('Second, image 2 of 3');
+    await key('ArrowLeft');
+    expect(name()).toBe('First, image 1 of 3');
+    await key('ArrowRight');
+    expect(name()).toBe('Second, image 2 of 3');
+    await key('ArrowRight');
+    expect(name()).toBe('Third, image 3 of 3');
+    await key('ArrowRight');
+    expect(name()).toBe('Third, image 3 of 3');
+    await key('Escape');
+    expect(viewer()).toBeNull();
+    expect(opened).toEqual([]);
+    await act(async () => middle.querySelector('img')!.click());
+    expect(name()).toBe('Second, image 2 of 3');
+    await key('ArrowRight');
+    await act(async () => viewer()!.querySelector<HTMLButtonElement>('[data-lightbox-open-viewer]')!.click());
+    expect(viewer()).toBeNull();
+    expect(opened).toEqual(['att_pic1']);
+  });
+
+  test('a phone opens the captured Shows picture directly in the file viewer', async () => {
+    savedMatchMedia = window.matchMedia;
+    window.matchMedia = (query: string) => query === '(max-width: 767px)'
+      ? { ...savedMatchMedia!.call(window, query), matches: true, addEventListener() {}, removeEventListener() {} } as MediaQueryList
+      : savedMatchMedia!.call(window, query);
+    const { opened } = await openMiddleShowsPicture();
+    expect(document.querySelector('[data-image-lightbox]')).toBeNull();
+    expect(opened).toEqual(['att_pic0']);
+  });
+
   test('a tap opens that file over the whole window, and the open file is the marked row', () => {
     const opened: string[] = [];
     const draw = (openFile: string | null) => (

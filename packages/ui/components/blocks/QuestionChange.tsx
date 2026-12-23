@@ -166,6 +166,8 @@ export interface QuestionPictureSet {
   steps: QuestionPictureStep[];
   index: number;
   labels: string[];
+  /** A plain Shows gallery, not a change comparison or a choice set. */
+  showsOnly?: boolean;
 }
 
 /** A question's pictures in the order the card draws them: its places, each choice's places and picture, then what it is based on. */
