@@ -6489,6 +6489,9 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
         handed_away: { to },
       };
     }
+    const alsoTagged = (reply.tags ?? [])
+      .filter((t) => !t.handed_away && (!tag || t.session !== tag.session))
+      .map((t) => hostAgentName(t.host));
     if (tag) {
       return {
         type: reply.to && !reply.reply_to ? "message" : "reply",
@@ -6502,10 +6505,10 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
         tagged: { owner: hostAgentName((store.recipientOf(reply) ?? store.threadOwner(reply.thread_id))?.host) },
         // Added to the thread ("Add instead"): it works alongside the owner.
         ...(tag.joined ? { added: true } : {}),
+        ...(alsoTagged.length > 0 ? { also_tagged: alsoTagged } : {}),
         ...(tag.deliver_now_at && sendNow ? { now: true, ...ownWords(reply) } : {}),
       };
     }
-    const alsoTagged = (reply.tags ?? []).filter((t) => !t.handed_away).map((t) => hostAgentName(t.host));
     // Handed this thread ("Hand off instead"): the wake says it is this session's now.
     // A coordinator's chat given to it says so in its own words (coordinator-switch-words.ts).
     // Nothing the person wrote (decided on what they sent, before the Inbox's own lines join it): the wake says so.

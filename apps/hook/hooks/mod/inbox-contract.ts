@@ -1937,10 +1937,10 @@ export interface InboxReplyCommand {
    */
   tagged?: { owner: string }
   /**
-   * On a reply that tags other sessions, handed to its owner: those sessions'
-   * agents, named from their hosts. The wake adds `inboxAlsoTaggedLine`. An
-   * older connection ignores it, and its wake ("the person replied to you")
-   * stays true. Absent on every other command.
+   * On a reply that tags other sessions: the other tagged sessions' agents,
+   * excluding the current recipient, named from their hosts. The wake adds
+   * `inboxAlsoTaggedLine`. Older connections may ignore it on a tagged wake.
+   * Absent when there are no other tags.
    */
   also_tagged?: string[]
   /**
@@ -2109,10 +2109,10 @@ export function inboxTaggedLine(owner: string, id: string): string {
   return `The thread belongs to another session (${owner}); you have not seen it. Read it first with read_thread (message_id ${id}). Answer only what is addressed to you, in the same thread: plannotator_inbox send_message with reply_to ${id}.`
 }
 
-/** The line under the instruction on the owner's wake of a reply that tags other sessions. */
-export function inboxAlsoTaggedLine(names: readonly string[]): string {
+/** The line naming the other tagged sessions, not their delivery status. */
+export function inboxAlsoTaggedLine(names: readonly string[], tagged = false): string {
   const list = names.length <= 1 ? (names[0] ?? 'another session') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
-  return `This reply also tags ${list} (other sessions); each gets it too. Leave what is addressed to them to them.`
+  return `This reply also tags ${list} (other sessions)${tagged ? '.' : '; each gets it too.'} Leave what is addressed to them to them.`
 }
 
 /**
@@ -3212,20 +3212,21 @@ export function inboxWakeText(
     }
     return `Plannotator Inbox: ${subject} (${command.id})\n${late}${INBOX_HANDOFF_INSTRUCTION}\n${inboxHandoffLine(from, command.id)}${facts}\n\n${body}${closing}`
   }
-  // Tagged into a thread another session owns: what it is, then read the thread first.
-  if (command.tagged && typeof command.tagged === 'object') {
-    const owner = wakeName(command.tagged.owner) || 'another agent'
-    if (command.added === true) {
-      return `Plannotator Inbox: ${subject} (${command.id})\n${late}${INBOX_ADDED_INSTRUCTION}\n${inboxAddedLine(owner, command.id)}${facts}\n\n${body}${closing}`
-    }
-    return `Plannotator Inbox: ${subject} (${command.id})\n${late}${INBOX_TAGGED_INSTRUCTION}\n${inboxTaggedLine(owner, command.id)}${facts}\n\n${body}${closing}`
-  }
   const others = Array.isArray(command.also_tagged)
     ? command.also_tagged
         .filter((name) => typeof name === 'string' && name.trim() !== '')
         .map((name) => wakeName(name) || 'another agent')
         .slice(0, 8)
     : []
+  // Tagged into a thread another session owns: what it is, then read the thread first.
+  if (command.tagged && typeof command.tagged === 'object') {
+    const owner = wakeName(command.tagged.owner) || 'another agent'
+    const siblings = others.length > 0 ? `\n${inboxAlsoTaggedLine(others, true)}` : ''
+    if (command.added === true) {
+      return `Plannotator Inbox: ${subject} (${command.id})\n${late}${INBOX_ADDED_INSTRUCTION}\n${inboxAddedLine(owner, command.id)}${siblings}${facts}\n\n${body}${closing}`
+    }
+    return `Plannotator Inbox: ${subject} (${command.id})\n${late}${INBOX_TAGGED_INSTRUCTION}\n${inboxTaggedLine(owner, command.id)}${siblings}${facts}\n\n${body}${closing}`
+  }
   const also = others.length > 0 ? `\n${inboxAlsoTaggedLine(others)}` : ''
   const reaskItems: InboxReaskItems = command.reask_items === 'actions' || command.reask_items === 'both' ? command.reask_items : undefined
   const reaskOne = command.reask_one === true
