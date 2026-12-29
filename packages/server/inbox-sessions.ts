@@ -185,6 +185,8 @@ export interface InboxRecipientConnection {
    * agent's next read, not queued. Absent when none. Additive.
    */
   uncertain?: string[];
+  /** Items a reply tagged this session with that its connection took and will never deliver: not delivered. Absent when none. Additive. */
+  stuck?: string[];
   handed?: string[];
   /**
    * The items waiting on this session, by id: since when it waits on the
@@ -486,6 +488,8 @@ export function createInboxLiveSessions(options: {
   store: InboxStore;
   /** A linked computer said its session claimed the item and will never deliver it (inbox-far-tags.ts). */
   farStuck?: (session: string, itemId: string) => boolean;
+  /** An item the Inbox's own wake may or may not have handed its session, and never sends again. */
+  wakeLost?: (session: string, itemId: string) => boolean;
   serverSession: string;
   /** Its project's root; with `worktree` and `linked` (inbox-project-root.ts), the linked worktree it works in too. */
   resolveRoot: (path: string) => Promise<string | { root: string; worktree: string | null; linked?: true }>;
@@ -542,6 +546,14 @@ export function createInboxLiveSessions(options: {
   /** A session on another linked computer, as its computer last said (inbox-far-tags.ts): Send now reaches it there. */
   farConnection?: (session: string) => { busy: boolean | null; send_now: boolean; inbox_off?: true } | null;
   pollsItself?: (session: string) => boolean;
+  /** A session this Inbox started and wakes itself though it never polls: a tag wakes it. */
+  started?: (session: string) => boolean;
+  /** Such a session, here or on a linked computer, tagged in a thread not its own, that can't be started now: the tag waits until it is back. */
+  tagWaitsForStart?: (threadId: string, session: string) => boolean;
+  /** Such a session the person deleted, not heard since `lastAt`: a tag does not reach it. */
+  deleted?: (session: string, lastAt: string) => boolean;
+  /** A window waits for these linked computers' agents: how they are is read again. */
+  refreshFar?: (sessions: Iterable<string>) => void;
   /** How a person gets back to the thread's sessions named (inbox-session-reopen.ts). */
   reopen?: (threadId: string, sessions: readonly string[]) => Promise<Record<string, InboxSessionReopen>>;
   sessionOff?: (session: string) => boolean;
@@ -1198,6 +1210,7 @@ export function createInboxLiveSessions(options: {
    */
   const stuck = (session: string, itemId: string): boolean =>
     options.farStuck?.(session, itemId) === true ||
+    options.wakeLost?.(session, itemId) === true ||
     inboxClaimAbandoned(store.dir, itemId, session, { there: askerLive(session), polls: standInOf(session) !== null, startedAt: sessions.get(session)?.wakeStartedAt ?? null }, now());
   /** Whether `session`'s Claude Code has item `itemId` in its turn: it runs it, though it may be too quiet to count as there. */
   const heldInTurn = (session: string, itemId: string): boolean => inboxHeldInTurn(store.dir, itemId, session);
@@ -1225,11 +1238,14 @@ export function createInboxLiveSessions(options: {
     const ids = noTurnIn(threadId, session);
     return ids.length > 0 ? { no_turn: ids } : {};
   };
-  const withNoTurn = <C extends object>(threadId: string, session: string, connection: C | null) => connection && { ...connection, ...noTurnField(threadId, session) };
-  /** The thread's latest person item `session` owes, when that session claimed it and will never deliver it (`stuck`). */
+  /** The thread's items for `session` that it claimed, will never deliver and does not have otherwise, oldest first. */
   const stuckField = (threadId: string, session: string): { stuck?: string[] } => {
-    const owed = (store.thread(threadId)?.messages ?? []).filter((m) => isPersonAuthor(m.author) && store.isOwner(m, session)).at(-1);
-    return owed && !owed.delivery && stuck(session, owed.id) ? { stuck: [owed.id] } : {};
+    const ids = store.pendingReplies(session, { tags: true }).filter((m) => m.thread_id === threadId && stuck(session, m.id) && !store.hadBy(m.id, session)).map((m) => m.id);
+    return ids.length > 0 ? { stuck: ids } : {};
+  };
+  const withMarks = <C extends object>(threadId: string, session: string, connection: C | null) => {
+    if (!connection) return null;
+    return { ...connection, ...noTurnField(threadId, session), ...stuckField(threadId, session) };
   };
 
   /**
@@ -1503,7 +1519,8 @@ export function createInboxLiveSessions(options: {
       // One that was connected and is not now has ended, though it wrote through MCP too.
       const ended = keepEnded && !!agent && !!entry && !isLive(entry) && !isWakeFallback(session, entry);
       if (agent && !ended) {
-        out.push({ host: agent.host, session, ...(agent.name ? { name: agent.name } : {}), ...labeled, wakes: false });
+        const deleted = keepEnded && isPlainTag(item) && options.deleted?.(session, agent.last_at) === true;
+        out.push({ host: agent.host, session, ...(agent.name ? { name: agent.name } : {}), ...labeled, wakes: options.started?.(session) === true, ...(deleted ? { ended: true } : {}) });
         continue;
       }
       // Known, but as another agent than the tag names: say that, not "not live".
@@ -1872,6 +1889,7 @@ export function createInboxLiveSessions(options: {
           .map((session) => session.trim())
           .filter((session) => session !== ""),
       );
+      options.refreshFar?.(recipients);
       const reopen = (searchParams.get("reopen") ?? "").split(",").filter(isInboxRecipientSessionId).slice(0, 50);
       return answer({
         serverSession,
@@ -1883,7 +1901,7 @@ export function createInboxLiveSessions(options: {
         // its items in this thread Claude Code took and never ran.
         ...(asker ? { asker: { session: asker, live: askerLive(asker), connection: askerConnection, ...stuckField(sessionsMatch[1]!, asker), ...noTurnField(sessionsMatch[1]!, asker) } } : {}),
         // `recipients` (additive, "inbox-tag-agents"): how each session a reply tags is connected now, for its own line.
-        ...(recipients.size > 0 ? { recipients: Object.fromEntries([...recipients].map((session) => [session, withNoTurn(sessionsMatch[1]!, session, session === asker ? askerConnection : connectionOf(session))])) } : {}),
+        ...(recipients.size > 0 ? { recipients: Object.fromEntries([...recipients].map((session) => [session, withMarks(sessionsMatch[1]!, session, session === asker ? askerConnection : options.tagWaitsForStart?.(sessionsMatch[1]!, session) ? null : connectionOf(session))])) } : {}),
         // `reopen` (additive): how a person gets back to each session named, for the thread's Details.
         ...(reopen.length > 0 && options.reopen ? { reopen: await options.reopen(sessionsMatch[1]!, reopen) } : {}),
       });

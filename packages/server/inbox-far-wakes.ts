@@ -21,12 +21,31 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { InboxCloudWake } from "@plannotator/core/inbox-cloud";
+import { SHIP_IT_REMINDER } from "@plannotator/core/inbox-pull-handoff";
 import { INBOX_SESSION_ID_PATTERN, isInboxId, type InboxT3Held } from "@plannotator/core/inbox-types";
 import type { InboxReplyCommand, InboxWakeContext, InboxWakeReplyingTo } from "@plannotator/shared/inbox/connection";
 import { InboxError } from "@plannotator/shared/inbox/schema";
 import { createInboxFarHolds } from "./inbox-far-holds";
 import { createInboxFarSessions } from "./inbox-far-sessions";
 import { OUTBOX_KEEP_NOTICE_MS } from "./inbox-outbox";
+
+const COORDINATOR_KINDS = ["start", "send", "tell", "watch", "assistant", "switch", "answer", "plan", "made"] as const;
+const SHIP_KINDS = ["watch", "stop", "remind"] as const;
+/**
+ * Whose words a notice carries, as the thread's computer says beside the command (inbox-far-tags.ts `whoseNoteOf`): what
+ * reaches and starts an agent there does so here too. A swarm member's say none, and stay out (inbox-far-host-wakes.ts).
+ */
+export type FarWhose = { by: "coordinator"; kind: (typeof COORDINATOR_KINDS)[number]; /** The session the note is addressed to: a switch starts no other. */ to?: string } | { by: "ship"; kind: (typeof SHIP_KINDS)[number] } | { by: "person" };
+
+const oneOf = <T extends string>(kinds: readonly T[], value: unknown): T | undefined => kinds.find((kind) => kind === value);
+const farWhose = (raw: unknown): FarWhose | null => {
+  const { by, kind, to } = (raw && typeof raw === "object" ? raw : {}) as { by?: unknown; kind?: unknown; to?: unknown };
+  if (by === "person") return { by };
+  if (by === "coordinator") return ((known) => (known ? { by, kind: known, ...(typeof to === "string" && INBOX_SESSION_ID_PATTERN.test(to) ? { to } : {}) } : null))(oneOf(COORDINATOR_KINDS, kind));
+  return by === "ship" ? ((known) => (known ? { by, kind: known } : null))(oneOf(SHIP_KINDS, kind)) : null;
+};
+/** A note that goes on to the session in place of a lost one, as on the thread's computer (store `moveFromLost`). */
+const goesOnFromLost = (whose: FarWhose | undefined): boolean => (whose?.by === "coordinator" && whose.kind !== "switch") || (whose?.by === "ship" && whose.kind !== "stop");
 
 /** One wake a linked machine handed this Inbox for one of its sessions. */
 export interface FarWake {
@@ -41,6 +60,10 @@ export interface FarWake {
   received_at: string;
   /** When its words were written, by the thread's computer. Absent: from an older one. */
   written_at?: string;
+  /** The Inbox's own note there (its questions moved, Ship it is off): it starts no stopped agent, as on that computer. */
+  starts_nothing?: true;
+  /** Absent: the person's plain words, a swarm member's, or from an older computer. */
+  whose?: FarWhose;
   delivered_at: string | null;
   /** Taken back on the thread's computer before the session took it. */
   withdrawn?: true;
@@ -57,6 +80,8 @@ export interface FarWake {
    * since. That session gets it again only once that computer says it still does (`goesOn`).
    */
   stuck?: true;
+  /** Its session read it there with read_thread: claimed and never delivered, it counts as taken. */
+  read?: true;
   /** That computer took it: Not delivered there, so it is the person's to move, also once the two are unlinked. */
   stuck_told?: true;
   /** Taken back on the thread's computer while it was on its way in here: never sent again, and told when it is delivered. */
@@ -126,6 +151,9 @@ export function farWakeCommand(raw: unknown, ids: { reply_id: string; thread_id:
   if (context) out.context = context;
   return out;
 }
+
+/** A note with no first line of its own (core `inboxNoticeOf`), Ship it's reminder aside: that one starts its agent. */
+const startsNothing = (raw: unknown, command: InboxReplyCommand): boolean => flag((raw as { moved?: unknown }).moved) && !command.notice && !command.body.startsWith(SHIP_IT_REMINDER);
 
 const count = (value: unknown): number | null => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null);
 const isoTime = (value: unknown): string | null => (typeof value === "string" && value.length <= 40 && Number.isFinite(Date.parse(value)) ? value : null);
@@ -217,7 +245,7 @@ export function createInboxFarWakes(options: {
   /** Who a kept wake is for now. One that may have gone to the lost session stays that one's, and so does a notice only it needed. */
   const takerOf = (wake: FarWake): string => {
     if (wake.delivered_at) return wake.taken_by ?? wake.session;
-    if (wake.command.handed_away || wake.command.moved) return wake.session;
+    if (wake.command.handed_away || (wake.command.moved && !goesOnFromLost(wake.whose))) return wake.session;
     const now = options.inPlaceOf?.(wake.session);
     return now && !options.mayHaveGone?.(wake.command.id, wake.session) ? now : wake.session;
   };
@@ -268,15 +296,17 @@ export function createInboxFarWakes(options: {
       const had = wakes.get(keyOf(machine, reply, session));
       const command = farWakeCommand(item.command, { reply_id: reply, thread_id }, threadUrl(thread_id));
       if (!command) throw new InboxError("validation_error", "command: a reply's wake.", { field: "command" });
+      const whose = farWhose(item.whose);
+      const marks = whose ? { whose } : startsNothing(item.command, command) ? { starts_nothing: true as const } : {};
       // Not taken back there after all: its agent gets it again.
       if (had && body.restores === true) {
         if (!had.withdrawn && !had.taken_back) return null;
-        const { withdrawn, taken_back: _taken, stuck: _stuck, stuck_told: _told, ...wake } = had;
-        return { ...wake, command, delivered_at: withdrawn ? null : had.delivered_at };
+        const { withdrawn, taken_back: _taken, stuck: _stuck, stuck_told: _told, whose: _whose, starts_nothing: _starts, ...wake } = had;
+        return { ...wake, ...marks, command, delivered_at: withdrawn ? null : had.delivered_at };
       }
       // The same wake again (a retried push) is kept once; a newer one before the session took it (Send now) replaces it.
       if (had && (had.delivered_at || body.replaces !== true)) return null;
-      return { v: 1, machine, reply_id: reply, thread_id, session, host, command, received_at: had?.received_at ?? now().toISOString(), ...(typeof item.written_at === "string" && Number.isFinite(Date.parse(item.written_at)) ? { written_at: item.written_at } : {}), delivered_at: null };
+      return { v: 1, machine, reply_id: reply, thread_id, session, host, command, received_at: had?.received_at ?? now().toISOString(), ...(typeof item.written_at === "string" && Number.isFinite(Date.parse(item.written_at)) ? { written_at: item.written_at } : {}), ...marks, delivered_at: null };
     };
     if (body.earlier !== undefined && !Array.isArray(body.earlier)) throw new InboxError("validation_error", "earlier: a list of replies.", { field: "earlier" });
     // The older ones that wait too, in one write with this one: the session is never handed them without it. Not after it.
@@ -300,6 +330,8 @@ export function createInboxFarWakes(options: {
 
   /** The linked computers' threads of `session`'s own that woke it, as far back as the file keeps them: not ones it was only tagged in. */
   const threadsOf = (session: string): { machine: string; thread_id: string }[] => all().filter((w) => w.session === session && !w.withdrawn && !w.command.tagged).map(({ machine, thread_id }) => ({ machine, thread_id }));
+  /** Every linked computer's wake kept here for `session`, taken ones too. */
+  const wakesOf = (session: string): FarWake[] => all().filter((w) => w.session === session && !w.withdrawn);
   /** What waits for `session`, oldest first. */
   const pendingFor = (session: string): FarWake[] => {
     for (const wake of [...wakes.values()]) if (!wake.delivered_at && takerOf(wake) === session) tookAlready(wake);
@@ -366,6 +398,10 @@ export function createInboxFarWakes(options: {
     if (kept) save({ ...kept, stuck: true, ...(told ? { stuck_told: true } : {}) });
   };
 
+  /** `session` read these messages of a thread on `machine`. */
+  const noteRead = (session: string, machine: string, ids: readonly string[]): void =>
+    saveAll([...wakes.values()].filter((w) => w.machine === machine && !w.delivered_at && !w.read && ids.includes(w.reply_id) && takerOf(w) === session).map((w) => ({ ...w, read: true })));
+
   /** `far`'s session is there again, and the thread's computer said whether the reply is still for it (`theirs`). */
   const goesOn = (far: FarWake, theirs: boolean): void => {
     const kept = keptOf(far);
@@ -400,6 +436,7 @@ export function createInboxFarWakes(options: {
     sessionsOf: (host: string): Set<string> => new Set([...sessions.ofHost(host), ...all().filter((w) => w.host === host).map((w) => w.session)]),
     pendingFor,
     threadsOf,
+    wakesOf,
     delivered,
     placeOf,
     find,
@@ -408,6 +445,7 @@ export function createInboxFarWakes(options: {
     recordT3Wait,
     tellAgain,
     recordStuck,
+    noteRead,
     goesOn,
     takenOf,
     /** Called with the session a new wake waits for (a held poll answers at once). */

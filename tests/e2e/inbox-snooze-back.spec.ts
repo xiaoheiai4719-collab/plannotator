@@ -24,7 +24,7 @@
 
 import { chromium, devices, expect, test, webkit, type Browser, type BrowserContext, type Page } from './inbox-test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { SimAgent, scratchProject } from '../../scripts/inbox-sim';
 import { NO_BROWSER } from '../helpers/no-browser';
@@ -137,6 +137,10 @@ test.beforeAll(async ({ browser }: { browser: Browser }) => {
   mkdirSync(shots, { recursive: true });
   const root = inboxScratch('plannotator-inbox-snooze-back-e2e-');
   const dataDir = join(root, 'data');
+  // A release build shows the one-time list and voice dialogs once the list has five threads: over the rows this file clicks.
+  const shownAt = '2026-10-01T10:00:00.000Z';
+  const config = join(dataDir, 'config.json');
+  writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), inboxListIntro: { shownAt, version: 2 }, inboxVoiceIntro: { shownAt } }));
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '',
     HOME: root,
@@ -521,13 +525,13 @@ test('no snooze: "New since you looked" still opens at the top of the message ab
   }
 });
 
-test('New message open over the thread at the return: the look waits until it closes', async () => {
+test('New thread open over the thread at the return: the look waits until it closes', async () => {
   const { page } = world;
   const t = await thread(['The rollout plan is ready.', 'Staging is green.']);
   await page.goto(`${world.url}/#thread=${t.id}`);
   await expect(page.locator('section.ib-pane')).toBeVisible();
   await snooze(t.id, 3000);
-  await page.getByRole('button', { name: 'New message' }).click();
+  await page.getByRole('button', { name: 'New thread' }).click();
   await expect(page.locator('[data-snooze-line]')).toBeVisible();
   await expect.poll(async () => Boolean((await storeRow(t.id)).snooze_back), { timeout: 20_000 }).toBe(true);
   await expect(line(page)).toHaveCount(1, { timeout: 20_000 });

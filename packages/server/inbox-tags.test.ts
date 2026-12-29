@@ -221,6 +221,7 @@ describe("tags in a reply", () => {
     const { inbox_id: machine } = await (await fetch(`${base(laptop.server)}/api/inbox/health`)).json() as { inbox_id: string };
     const asked = await agentSends(studio.client, studio.project, "ses-owner", "Can we split the review?", CLAUDE);
     await poll(studio.server, "ses-local", "pi", studio.infra);
+    await agentSends(studio.client, studio.infra, "ses-reader", "I can read the thread later.", CODEX);
     await poll(laptop.server, "ses-far", "opencode", laptop.infra);
     const taggable = async () => {
       const response = await fetch(`${base(studio.server)}/api/inbox/threads/${asked.thread_id}/taggable`);
@@ -233,14 +234,15 @@ describe("tags in a reply", () => {
     expect((await taggable()).sessions.some((s) => s.session === "ses-far" && s.machine === machine)).toBe(true);
     const response = await reply(studio.server, asked.message_id, {
       idempotency_key: "far-co-tags",
-      words: "Review the docs and tests.",
-      tags: [{ session: "ses-local", host: "pi" }, { session: "ses-far", host: "opencode", machine }],
+      words: "Review the docs and tests; Codex can read this later.",
+      tags: [{ session: "ses-local", host: "pi" }, { session: "ses-far", host: "opencode", machine }, { session: "ses-reader", host: "codex" }],
     });
     expect(response.status).toBe(200);
-    const { reply: sent } = await response.json() as { reply: { id: string } };
+    const { reply: sent } = await response.json() as { reply: { id: string; tags: unknown[] } };
+    expect(sent.tags).toContainEqual({ host: "codex", session: "ses-reader", name: "Codex", wakes: false });
     const local = await poll(studio.server, "ses-local", "pi", studio.infra);
     expect(local).toHaveLength(1);
-    expect(local[0]).toMatchObject({ id: sent.id, also_tagged: ["OpenCode"] });
+    expect(local[0]).toMatchObject({ id: sent.id, also_tagged: ["OpenCode", "Codex"] });
     const deadlineFar = Date.now() + 10_000;
     let far = await poll(laptop.server, "ses-far", "opencode", laptop.infra);
     while (far.length === 0 && Date.now() < deadlineFar) {
@@ -248,9 +250,13 @@ describe("tags in a reply", () => {
       far = await poll(laptop.server, "ses-far", "opencode", laptop.infra);
     }
     expect(far).toHaveLength(1);
-    expect(far[0]).toMatchObject({ id: sent.id, tagged: { owner: "Claude Code" }, also_tagged: ["Pi"] });
-    expect(inboxWakeText(far[0]!)).toContain("This reply also tags Pi (other sessions).");
-    expect(inboxWakeText(local[0]!)).toContain("This reply also tags OpenCode (other sessions).");
+    expect(far[0]).toMatchObject({ id: sent.id, tagged: { owner: "Claude Code" }, also_tagged: ["Pi", "Codex"] });
+    expect(inboxWakeText(far[0]!)).toContain("This reply also tags Pi and Codex (other sessions).");
+    expect(inboxWakeText(local[0]!)).toContain("This reply also tags OpenCode and Codex (other sessions).");
+    expect(inboxWakeText(far[0]!)).not.toContain("each gets it too");
+    const waitingRead = (await thread(studio.server, asked.thread_id)).messages.find(m => m.id === sent.id)?.tags?.find(t => t.session === "ses-reader");
+    expect(waitingRead?.wakes).toBe(false);
+    expect(waitingRead?.delivery ?? null).toBeNull();
     await delivered(laptop.server, "ses-far", "opencode", sent.id);
     expect(await poll(laptop.server, "ses-far", "opencode", laptop.infra)).toEqual([]);
     expect(await poll(studio.server, "ses-local", "pi", studio.infra)).toHaveLength(1);

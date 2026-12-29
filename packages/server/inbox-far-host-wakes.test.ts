@@ -12,15 +12,20 @@ import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InboxStore } from "@plannotator/shared/inbox/store";
+import { SWARM_WORDS } from "@plannotator/shared/inbox/swarm";
 import type { AgentEnvironment, AgentRunResult } from "./inbox-agents";
 import type { InboxCloudAgent, InboxCloudAgents } from "./inbox-cloud-agents";
 import { createInboxCloudWake } from "./inbox-cloud-wake";
 import { createInboxCodexWake } from "./inbox-codex-wake";
-import { SHIP_NOTE_WAKE_INSTRUCTION } from "@plannotator/core/inbox-pull-handoff";
+import { createInboxConductorWake } from "./inbox-conductor-wake";
+import { inboxNoticeOf, SHIP_IT_REMINDER, SHIP_IT_STOP_LINE, SHIP_NOTE_WAKE_INSTRUCTION } from "@plannotator/core/inbox-pull-handoff";
+import { shipItNoteOf } from "@plannotator/core/inbox-ship-it";
 import { farWakeItem, farWakeStore } from "./inbox-far-host-wakes";
+import { farAgentRows } from "./inbox-far-tags";
 import { createInboxFarWakes, farWakeCommand, type FarWake } from "./inbox-far-wakes";
 import { createInboxLiveSessions } from "./inbox-sessions";
-import { createInboxTagsRoute } from "./inbox-tags";
+import { createInboxTagsRoute, type InboxStartedAgent } from "./inbox-tags";
+import { createInboxVibeWake } from "./inbox-vibe-wake";
 
 const STUDIO = `ibx_01JZ${"0".repeat(20)}S1`;
 const MSG = (n: number) => `msg_01JZ${"0".repeat(20)}${String(n).padStart(2, "0")}`;
@@ -111,6 +116,161 @@ test("a session whose computer is no longer linked is tried here again, a T3 thr
   expect(tried()).toEqual([]);
 });
 
+test("a session this Inbox started that never polls it is handed the person's words; one the person started is not", async () => {
+  const w = laptop();
+  const [started, own] = ["ses_vibe_started", "ses_vibe_own"];
+  const far = farWakeStore(w.store, w.farWakes, (wake, session) => w.told.push({ wake, session }), undefined, undefined, undefined, (session) => session === started);
+  const went: string[] = [];
+  const vibe = createInboxVibeWake({
+    store: far.store,
+    commandOf: (item, session) => far.commandOf(item, session)!,
+    deliver: async (session, text) => {
+      const turn = text();
+      if (turn) went.push(`${session} ${turn.text}`);
+      return "delivered";
+    },
+    launched: () => new Set([started]),
+    log: () => {},
+  });
+  stops.push(() => vibe.stop());
+  w.tag(2, started, "mistral-vibe");
+  w.tag(3, own, "mistral-vibe");
+  await until(() => w.told.length === 1);
+  expect(went).toHaveLength(1);
+  expect(went[0]).toStartWith(`${started} `);
+  expect(went[0]).toContain("Can you look at the retry order? (2)");
+  expect(w.told[0]!.wake.reply_id).toBe(MSG(2));
+  expect(w.farWakes.pendingFor(own)).toHaveLength(1);
+});
+
+test("a swarm member's words from a linked computer neither wake nor start an agent this Inbox started; the person's own tag does both", async () => {
+  const w = laptop();
+  const session = "ses_boat";
+  const far = farWakeStore(w.store, w.farWakes, (wake, to) => w.told.push({ wake, session: to }), undefined, undefined, undefined, (id) => id === session);
+  const starts = () => (far.waiting(new Set([session])).get(session) ?? []).map((item) => item.id);
+  const waits = () => (far.store.pendingRepliesFor(new Set([session]), { tags: true }).get(session) ?? []).map((item) => item.id);
+  w.tag(2, session, "claude-code", { command: { type: "reply", id: MSG(2), thread_id: MSG(1), reply_to: MSG(1), subject: "Ghost thread · Retry queue", body: "Take the importer?", url: "http://studio/", moved: true, notice: SWARM_WORDS.wake("Codex") } });
+  expect(w.farWakes.pendingFor(session)).toHaveLength(1);
+  expect([starts(), waits()]).toEqual([[], []]);
+  w.tag(3, session, "claude-code");
+  expect([starts(), waits()]).toEqual([[MSG(3)], [MSG(3)]]);
+});
+
+test("the note that its questions moved, or that Ship it is off, from a linked computer waits for its next start and starts nothing; Ship it's reminder starts it", () => {
+  const w = laptop();
+  const session = "ses_boat";
+  const far = farWakeStore(w.store, w.farWakes, () => {}, undefined, undefined, undefined, (id) => id === session);
+  const starts = () => (far.waiting(new Set([session])).get(session) ?? []).map((item) => item.id);
+  const waits = () => (far.store.pendingRepliesFor(new Set([session]), { tags: true }).get(session) ?? []).map((item) => item.id);
+  const note = (n: number, body: string, message: Parameters<typeof inboxNoticeOf>[0]) =>
+    w.tag(n, session, "claude-code", { command: { type: "reply", id: MSG(n), thread_id: MSG(1), reply_to: MSG(1), subject: "Retry queue", body, url: "http://studio/", ...inboxNoticeOf(message) } });
+  note(2, "Your questions moved to another thread.", { moved_note: { thread_id: MSG(9) } });
+  note(3, SHIP_IT_STOP_LINE, { ship_note: { ship: shipItNoteOf(MSG(1)), kind: "stop" } });
+  expect([starts(), waits()]).toEqual([[], [MSG(2), MSG(3)]]);
+  note(4, SHIP_IT_REMINDER, { ship_note: { ship: shipItNoteOf(MSG(1)), kind: "remind" } });
+  expect([starts(), waits()]).toEqual([[MSG(4)], [MSG(2), MSG(3), MSG(4)]]);
+});
+
+test("a notice from a linked computer that says whose it is waits for an agent this Inbox started, and starts it by the kind it has there; an unknown one stays out", () => {
+  const w = laptop();
+  const session = "ses_boat";
+  const far = farWakeStore(w.store, w.farWakes, () => {}, undefined, undefined, undefined, (id) => id === session);
+  const starts = () => far.waiting(new Set([session])).get(session) ?? [];
+  const waits = () => (far.store.pendingRepliesFor(new Set([session]), { tags: true }).get(session) ?? []).map((item) => item.id);
+  const notice = (n: number, whose?: unknown, more: Record<string, unknown> = {}) =>
+    w.tag(n, session, "claude-code", { command: { type: "reply", id: MSG(n), thread_id: MSG(1), reply_to: MSG(1), subject: "Retry queue", body: `Notice ${n}`, url: "http://studio/", moved: true, notice: "A notice." }, ...(whose ? { whose } : {}), ...more });
+  notice(2, { by: "ship", kind: "watch" });
+  notice(3, { by: "coordinator", kind: "tell" });
+  notice(4, { by: "coordinator", kind: "assistant" });
+  notice(5, { by: "person" });
+  notice(6);
+  notice(7, { by: "coordinator", kind: "other" });
+  expect(waits()).toEqual([2, 3, 4, 5].map(MSG));
+  expect(starts().map((item) => [item.id, item.ship_note?.kind ?? item.coordinator_note?.kind ?? null])).toEqual([[MSG(2), "watch"], [MSG(3), "tell"], [MSG(4), "assistant"], [MSG(5), null]]);
+  // Kept from an older computer, taken back there, then its agent's after all, once that computer updated.
+  w.farWakes.receive(STUDIO, { reply_id: MSG(6), thread_id: MSG(1), session, host: "claude-code", withdrawn: true, ask: true }, () => "");
+  notice(6, { by: "coordinator", kind: "tell" }, { replaces: true, restores: true });
+  expect(waits()).toContain(MSG(6));
+});
+
+test("a coordinator's switch on a linked computer names the agent it goes to, so it starts that one alone; with none it can read, it names nobody", () => {
+  const w = laptop();
+  const [former, next] = ["ses_former", "ses_next"];
+  const far = farWakeStore(w.store, w.farWakes, () => {}, undefined, undefined, undefined, (id) => id === former || id === next);
+  const wake = (n: number, session: string, to?: unknown) =>
+    w.tag(n, session, "claude-code", { command: { type: "reply", id: MSG(n), thread_id: MSG(1), reply_to: MSG(1), subject: "Retry queue", body: "Catch up.", url: "http://studio/", moved: true, notice: "A notice." }, whose: { by: "coordinator", kind: "switch", ...(to === undefined ? {} : { to }) } });
+  wake(2, former, next);
+  wake(2, next, next);
+  wake(3, next);
+  wake(4, next, { session: next });
+  // inbox-launch.ts `personPending` starts a session by a switch only when it is the one the note names.
+  const named = (session: string) => (far.waiting(new Set([session])).get(session) ?? []).map((item) => [item.id, item.coordinator_note?.kind, item.to?.session]);
+  expect(named(former)).toEqual([[MSG(2), "switch", next]]);
+  expect(named(next)).toEqual([[MSG(2), "switch", next], [MSG(3), "switch", undefined], [MSG(4), "switch", undefined]]);
+  // While it runs, the former agent still gets it.
+  expect(far.store.pendingRepliesFor(new Set([former]), { tags: true }).get(former)?.map((item) => item.id)).toEqual([MSG(2)]);
+});
+
+test("a Conductor agent is handed a linked computer's words once, and told of there; words taken back before their turn begins never go in", async () => {
+  const w = laptop();
+  const session = "ses_conductor";
+  const far = farWakeStore(w.store, w.farWakes, (wake, to) => w.told.push({ wake, session: to }), undefined, undefined, undefined, (id) => id === session);
+  const went: string[] = [];
+  let begin = () => {};
+  let busy = new Promise<void>((go) => (begin = go));
+  const conductor = createInboxConductorWake({
+    store: far.store,
+    deliver: async (_session, text) => {
+      await busy;
+      const turn = text();
+      if (!turn) return "hold";
+      went.push(turn.text);
+      return "delivered";
+    },
+    launched: () => new Set([session]),
+    log: () => {},
+  });
+  stops.push(() => conductor.stop());
+  w.tag(2, session, "conductor");
+  begin();
+  await until(() => w.told.length === 1);
+  busy = new Promise<void>((go) => (begin = go));
+  w.tag(3, session, "conductor");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  w.farWakes.receive(STUDIO, { reply_id: MSG(3), thread_id: MSG(1), session, host: "conductor", withdrawn: true, ask: true }, () => "");
+  w.tag(4, session, "conductor");
+  begin();
+  await until(() => w.told.length === 2);
+  expect(went).toEqual([2, 4].map((n) => `Can you look at the retry order? (${n})`));
+  expect(w.told.map(({ wake }) => wake.reply_id)).toEqual([MSG(2), MSG(4)]);
+});
+
+test("an agent this Inbox started that only calls it is offered to a linked computer, and a tag wakes it; one the person started is neither", () => {
+  const w = laptop();
+  const project = w.store.ensureProject({ name: "harbor", root: w.root });
+  for (const session of ["ses_grok_started", "ses_grok_own"]) w.store.sendMessage({ project_id: project.id, author: { kind: "agent", host: "grok", session, name: "Harbor helper" }, body: "Done." });
+  const started = (session: string) => session === "ses_grok_started";
+  const live = createInboxLiveSessions({ store: w.store, serverSession: "srv", resolveRoot: async (path) => path, started });
+  const route = createInboxTagsRoute({ store: w.store, serverSession: "srv", live, json: (body) => Response.json(body), started, wokenHere: started });
+  expect(farAgentRows({ sessions: route.liveHere() }).map((row) => [row.session, row.host, row.name, row.taggable])).toEqual([["ses_grok_started", "grok", "Harbor helper", true]]);
+  expect(live.tagTargets(["ses_grok_started", "ses_grok_own"].map((session) => ({ host: "grok", session }))).map((tag) => tag.wakes)).toEqual([true, false]);
+});
+
+test("New message offers what a message wakes: not one in Conductor's cloud or one whose start failed; a resting one goes to a linked computer marked, for its New message only", () => {
+  const w = laptop();
+  const project = w.store.ensureProject({ name: "harbor", root: w.root });
+  const wrote = { ses_grok: "grok", ses_failed: "grok", ses_conductor: "conductor" };
+  for (const [session, host] of Object.entries(wrote)) w.store.sendMessage({ project_id: project.id, author: { kind: "agent", host, session }, body: "Done." });
+  const started = (session: string) => session in wrote;
+  const agent = (session: string, host: string, more: Partial<InboxStartedAgent> = {}): InboxStartedAgent => ({ session, host, project_id: project.id, started_at: "2026-12-28T09:00:00.000Z", name: `Thread of ${session}`, busy: false, ended: false, resting: false, ...more });
+  const live = createInboxLiveSessions({ store: w.store, serverSession: "srv", resolveRoot: async (path) => path, started });
+  const route = createInboxTagsRoute({ store: w.store, serverSession: "srv", live, json: (body) => Response.json(body), started, wokenHere: started, startedAgents: () => [agent("ses_grok", "grok", { busy: true }), agent("ses_failed", "grok", { ended: true }), agent("ses_conductor", "conductor"), agent("ses_resting", "claude-code", { resting: true }), agent("ses_gone", "claude-code", { resting: true, ended: true }), agent("ses_old", "claude-code")] });
+  expect(route.offered().map((row) => [row.session, row.label, row.busy])).toEqual([["ses_grok", "Thread of ses_grok", true], ["ses_resting", "Thread of ses_resting", false]]);
+  expect(farAgentRows({ sessions: route.liveHere() }).filter((row) => row.resting).map((row) => row.session)).toEqual(["ses_resting"]);
+  const thread = w.store.sendMessage({ project_id: project.id, author: { kind: "agent", host: "pi", session: "ses_pi" }, body: "Which?" }).message.id;
+  expect(route.taggable(thread, true).sessions.map((row) => row.session)).not.toContain("ses_resting");
+});
+
 describe("a far tag for a session this Inbox wakes itself", () => {
   test("goes into the Codex thread through codex queue once, and its delivery is told to the thread's computer", async () => {
     const w = laptop();
@@ -134,6 +294,21 @@ describe("a far tag for a session this Inbox wakes itself", () => {
     // Nothing of the far thread is written here.
     expect(w.store.message(MSG(2))).toBeNull();
     expect(w.store.thread(MSG(1))).toBeNull();
+  });
+
+  test("a linked computer's later reply in the same thread counts as later here, and whether the session has it", async () => {
+    const w = laptop();
+    w.tag(2);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    w.tag(3);
+    expect(w.far.store.laterFor(MSG(2), THREAD)).toEqual([{ id: MSG(3), had: false }]);
+    w.farWakes.delivered(THREAD, MSG(3));
+    expect(w.far.store.laterFor(MSG(2), THREAD)).toEqual([{ id: MSG(3), had: true }]);
+    expect(w.far.store.laterFor(MSG(3), THREAD)).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    w.tag(4, THREAD, "codex", { thread_id: MSG(9), command: { type: "reply", id: MSG(4), thread_id: MSG(9), reply_to: MSG(9), subject: "Other", body: "Another thread.", url: "http://studio/" } });
+    expect(w.farWakes.wakesOf(THREAD)).toHaveLength(3);
+    expect(w.far.store.laterFor(MSG(3), THREAD)).toEqual([]);
   });
 
   test("older replies that come with the newest one go into Codex in order, all or none across a restart, and never after the newest was taken", async () => {
