@@ -53,6 +53,7 @@ test("tagged and added wakes include only the allowed co-tagged host names witho
   const command = { ...base, tagged: { owner: "Claude Code" } };
   for (const added of [false, true]) {
     const old = inboxWakeText({ ...command, added });
+    expect(old).not.toContain("This reply also tags");
     expect(inboxWakeText({ ...command, added, also_tagged: [] })).toBe(old);
     expect(inboxWakeText({ ...command, added, also_tagged: [7, ""] })).toBe(old);
     const coTagged = inboxWakeText({ ...command, added, also_tagged: ["Pi", "Unrecognized Host", ""] });
