@@ -167,6 +167,8 @@ export function toItems(input: {
   chosen: string;
   query: string;
   includeWorkers?: boolean;
+  /** Plain New message with the assistant visible: put available fresh starts before running agents while browsing. */
+  startFirst?: boolean;
   current: { id: string | null; root: string | null } | null;
 }): ToItem[] {
   const { machines, query, current } = input;
@@ -202,15 +204,19 @@ export function toItems(input: {
   const out: ToItem[] = [];
   if (m.asleep) out.push({ type: 'cap', key: `cap:asleep:${m.key}`, words: `${m.name} ${asleepSince(m)}` });
   else if (rows.length === 0) out.push({ type: 'cap', key: `cap:none:${m.key}`, words: 'Nothing running' });
+  const agents: ToItem[] = [];
+  const starts: ToItem[] = [];
   if (rows.length) {
-    out.push({ type: 'cap', key: `cap:run:${m.key}`, words: 'Agents' });
-    for (const row of rows) out.push({ type: 'session', key: row.target.session, row, machine: m });
+    agents.push({ type: 'cap', key: `cap:run:${m.key}`, words: 'Agents' });
+    for (const row of rows) agents.push({ type: 'session', key: row.target.session, row, machine: m });
   }
   if (startsThere(m)) {
-    out.push({ type: 'cap', key: `cap:start:${m.key}`, words: 'Start new' });
-    if (m.notice) out.push({ type: 'notice', key: `notice:${m.key}`, words: m.notice });
-    else out.push(...startRows(m, kinds, current));
+    starts.push({ type: 'cap', key: `cap:start:${m.key}`, words: 'Start new' });
+    if (m.notice) starts.push({ type: 'notice', key: `notice:${m.key}`, words: m.notice });
+    else starts.push(...startRows(m, kinds, current));
   }
+  if (input.startFirst && starts.some((item) => item.type === 'start')) out.push(...starts, ...agents);
+  else out.push(...agents, ...starts);
   return out;
 }
 

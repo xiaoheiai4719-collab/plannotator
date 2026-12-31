@@ -17,6 +17,7 @@ import type { InboxComposeLaunch, InboxMessageWire, InboxProject, InboxThread } 
 import type { TaggableSession } from './api';
 import { PHONE_QUERY } from './phone';
 import { setSessionLabels } from './sessionLabels';
+import { useAssistantSwitchFromSettings } from './assistant/assistantStore';
 import { expectFocusOn } from '../../tests/helpers/focus';
 
 const hasDom = typeof document !== 'undefined';
@@ -90,6 +91,7 @@ beforeEach(() => {
     if (path.includes('/taggable')) return Response.json({ serverSession: 's', owner: null, sessions: LIVE });
     if (path.includes('/attachments')) return Response.json({ serverSession: 's', attachments: [], annotations: [] });
     if (path.startsWith('/api/inbox/sessions')) return Response.json(COMPOSE_SESSIONS);
+    if (path.endsWith('/assistant')) return Response.json({ assistant: { agent: 'claude-code' } });
     if (path.includes('/sessions')) {
       const sessions = LIVE.map((t) => ({ session: t.session, host: t.host, started_at: t.last_at, last_seen_at: t.last_at, busy: false, idle_since: null, wrote_thread: true }));
       return Response.json({ serverSession: 's', home: '/home/me', project: PROJECT, sessions });
@@ -356,6 +358,40 @@ test.skipIf(!hasDom)('a computer\'s New message is as it was: the To line at the
   expect(q('[data-sheet], [data-sheet-scrim]')).toBeNull();
   expect(q('dialog[data-compose] [data-compose-session="ses_claude"]')!.className).toContain('ib-cp-opt');
 });
+
+// New message's actual desktop picker and phone sheet share the same ordering and keyboard navigation.
+function AssistantCompose({ phone, on }: { phone: boolean; on: boolean }) {
+  useAssistantSwitchFromSettings({ experimental: { assistant: { on, env: null } } });
+  return <ComposeDialog request={{}} phone={phone} current={null} lastSent={null} home="/Users/me" launchTip={null} onSent={() => {}} onSaved={() => {}} onDeleted={() => {}} onClose={() => {}} />;
+}
+
+for (const phone of [false, true]) {
+  test.skipIf(!hasDom)(`New message (${phone ? 'phone' : 'desktop'}): assistant, fresh sessions, then running agents; arrows follow the visible order`, async () => {
+    mount(<AssistantCompose phone={phone} on={true} />);
+    try {
+      await until(() => q('dialog[data-compose] [data-compose-to]:not([data-loading])') !== null, 'To');
+      await click(to());
+      await until(() => q('[data-compose-assistant]') !== null && q('[data-compose-start="claude-code"]') !== null, 'assistant and start row');
+      const picker = q(phone ? '[data-compose-to-sheet]' : '[data-compose-picker]')!;
+      const assistant = picker.querySelector('[data-compose-assistant]')!;
+      const start = picker.querySelector('[data-compose-start="claude-code"]')!;
+      const running = picker.querySelector('[data-compose-session="ses_claude"]')!;
+      const rows = [...picker.querySelectorAll('[data-compose-assistant], [data-compose-start], [data-compose-session]')];
+      expect(rows.map((row) => row.id)).toEqual([assistant.id, start.id, running.id]);
+      expect([...picker.querySelectorAll('[data-compose-cap]')].map((cap) => cap.textContent)).toEqual(['Start new', 'Agents']);
+      const input = picker.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+      for (const row of rows) {
+        await act(async () => void input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })));
+        expect(input.getAttribute('aria-activedescendant')).toBe(row.id);
+      }
+      await act(async () => void input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
+      await act(async () => void input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+      expect(to().getAttribute('data-compose-to')).toBe('start');
+    } finally {
+      await act(async () => root!.render(<AssistantCompose phone={phone} on={false} />));
+    }
+  });
+}
 
 // ── the sheet itself ──
 

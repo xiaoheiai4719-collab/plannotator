@@ -106,6 +106,18 @@ describe('browsing: one machine at a time', () => {
     expect(read(there).filter((w) => w.startsWith('+'))).toEqual(['+ Claude Code in harbor-api', '+ Codex in harbor-api', '+ Pi in harbor-api']);
   });
 
+  test('assistant browsing: fresh starts precede all running agents, without changing search or a disabled start notice', () => {
+    const sessions = Array.from({ length: 12 }, (_, i) => session('claude-code', `Task ${i + 1}`));
+    const busy = lumen({ groups: groupsOf({ id: 'prj_lw', name: 'lantern-web', root: '/Users/me/lantern-web', sessions }) });
+    const fresh = toItems({ machines: [busy, atlas()], chosen: HERE, query: '', current: null, startFirst: true });
+    expect(read(fresh).slice(0, 5)).toEqual(['[Start new]', '+ Claude Code in lantern-web', '+ Codex in lantern-web', '+ Pi in lantern-web', '[Agents]']);
+    expect(fresh.filter(pickable).map((item) => item.type)).toEqual([...Array(3).fill('start'), ...Array(12).fill('session')]);
+    const query = 'claude';
+    expect(read(toItems({ machines: [busy, atlas()], chosen: HERE, query, current: null, startFirst: true }))).toEqual(read(typed([busy, atlas()], query)));
+    const disabled = lumen({ launch: null, notice: 'Starting agents is off here' });
+    expect(read(toItems({ machines: [disabled], chosen: HERE, query: '', current: null, startFirst: true }))).toEqual(read(browse([disabled])));
+  });
+
   test('sessions only and one machine (the Board, or starting off): the plain list with no captions, as it always was', () => {
     expect(read(browse([lumen({ launch: null })]))).toEqual(['claude-code Colour tokens', 'codex Docs pass']);
   });

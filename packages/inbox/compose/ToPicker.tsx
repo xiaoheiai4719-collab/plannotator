@@ -95,10 +95,15 @@ export function ToPicker({
   const [chosen, setChosen] = useState(opensOn ?? HERE);
   const typing = query.trim() !== '';
   const many = all.length > 1;
+  const assistantReady = useAssistantReady();
+  const assistantPicked = useAssistantPicked();
+  // The Inbox assistant's row (assistant/assistantStore.ts) leads the list while it is on and nothing is typed, and the
+  // arrows and Enter reach it as any other row. Only where the caller offers it (a plain New message), on this computer.
+  const assistantRow = assistant === true && assistantReady && !typing && chosen === HERE;
   const items = useMemo(() => {
-    const list = toItems({ machines: all, chosen, query, includeWorkers, current: start?.current ?? null });
+    const list = toItems({ machines: all, chosen, query, includeWorkers, startFirst: assistantRow, current: start?.current ?? null });
     return onAddStart && checked ? withPickedStarts(list, checked) : list;
-  }, [all, chosen, query, includeWorkers, start?.current, checked, !onAddStart]);
+  }, [all, chosen, query, includeWorkers, assistantRow, start?.current, checked, !onAddStart]);
   // Folders of the same name in different places ("~/work/api", "~/oss/api"): their parent stays whole too, so the
   // rows tell them apart where the path is cut.
   const twins = useMemo(() => {
@@ -121,11 +126,6 @@ export function ToPicker({
   // every 5 s, and a re-read that moves rows must not move the highlight.
   // `null`: no row highlighted (-1), only while To is empty and nothing was typed or arrowed.
   const [hlKey, setHlKey] = useState<string | null>(null);
-  const assistantReady = useAssistantReady();
-  const assistantPicked = useAssistantPicked();
-  // The Inbox assistant's row (assistant/assistantStore.ts) leads the list while it is on and nothing is typed, and the
-  // arrows and Enter reach it as any other row. Only where the caller offers it (a plain New message), on this computer.
-  const assistantRow = assistant === true && assistantReady && !typing && chosen === HERE;
   const navKeys = useMemo(() => [...(assistantRow ? [ASSISTANT_KEY] : []), ...options.map((o) => o.key)], [assistantRow, options]);
   const found = navKeys.indexOf(hlKey ?? '');
   const hl = hlKey === null ? -1 : found >= 0 ? found : 0;

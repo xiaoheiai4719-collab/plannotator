@@ -88,14 +88,14 @@ export function PhoneToSheet({
   );
   const typing = query.trim() !== '';
   const parts = inParts(all);
-  const items = useMemo(() => {
-    const list = toItems({ machines: all, chosen, query, current: start?.current ?? null });
-    return onAddStart && checked ? withPickedStarts(list, checked) : list;
-  }, [all, chosen, query, start?.current, checked, !onAddStart]);
-  const options = useMemo(() => items.filter(pickable), [items]);
   // The Inbox assistant's row (assistant/assistantStore.ts) leads while it is on and nothing is typed, as in ToPicker.
   const assistantRow = useAssistantReady() && assistant === true && !typing && chosen === HERE;
   const assistantPicked = useAssistantPicked();
+  const items = useMemo(() => {
+    const list = toItems({ machines: all, chosen, query, startFirst: assistantRow, current: start?.current ?? null });
+    return onAddStart && checked ? withPickedStarts(list, checked) : list;
+  }, [all, chosen, query, assistantRow, start?.current, checked, !onAddStart]);
+  const options = useMemo(() => items.filter(pickable), [items]);
   const navKeys = useMemo(() => [...(assistantRow ? [ASSISTANT_ROW_KEY] : []), ...options.map((o) => o.key)], [assistantRow, options]);
   // The highlight follows a row's key (the list is read again every 5 s). Null: none, until typing or an arrow key.
   const [hlKey, setHlKey] = useState<string | null>(null);
