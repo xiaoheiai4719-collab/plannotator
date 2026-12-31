@@ -22,3 +22,52 @@ export function checklistWindow<T extends { completed: boolean }>(
 	const end = next === -1 ? items.length : Math.max(maxLines, next + 1);
 	return items.slice(end - maxLines, end);
 }
+
+export type OmpChecklistMode = "compact" | "full" | "hide";
+
+/** OMP is a Bun host; use its terminal-column measure, not UTF-16 length.
+ * The conservative fallback keeps rows bounded even outside that runtime.
+ */
+function columnWidth(text: string): number {
+	const bun = (globalThis as { Bun?: { stringWidth(text: string): number } }).Bun;
+	return bun?.stringWidth(text) ?? text.length * 2;
+}
+
+function fitRow(text: string, width: number): string {
+	if (width <= 0) return "";
+	const line = text.replace(/\s+/g, " ");
+	if (columnWidth(line) <= width) return line;
+	const ellipsis = "…";
+	const available = width - columnWidth(ellipsis);
+	if (available < 0) return "";
+	let result = "";
+	let columns = 0;
+	for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(line)) {
+		const size = columnWidth(segment);
+		if (columns + size > available) break;
+		result += segment;
+		columns += size;
+	}
+	return result + ellipsis;
+}
+
+/** OMP wraps line-array widgets after applying its ten-item cap. A rows
+ * component instead gets the actual dock width on every render, including
+ * after a resize. Keep its compact mode to two physical rows, and make the
+ * expanded window fit one row per item even on narrow panes.
+ */
+export function ompChecklistRows(
+	items: readonly { step: number; text: string; completed: boolean }[],
+	mode: Exclude<OmpChecklistMode, "hide">,
+	width: number,
+): string[] {
+	if (width <= 0 || items.length === 0) return [];
+	const row = (item: (typeof items)[number]) =>
+		`${item.completed ? "☑" : "☐"} ${item.text}`;
+	if (mode === "full") return checklistWindow(items).map(item => fitRow(row(item), width));
+	const done = items.filter(item => item.completed).length;
+	const current = items.find(item => !item.completed);
+	const rows = [`${done}/${items.length} complete`];
+	if (current) rows.push(row(current));
+	return rows.map(line => fitRow(line, width));
+}

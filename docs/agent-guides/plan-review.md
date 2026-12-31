@@ -388,7 +388,7 @@ widget (`InteractiveMode.MAX_WIDGET_LINES`), so `updateWidget` sends
 `checklistWindow(checklistItems)` (`apps/pi-extension/checklist-window.ts`):
 all items when there are 10 or fewer, else 10 items ending on the first open
 one (the first 10 until it is past them), and the last 10 once everything is
-done. `setWidget` only; the status line keeps the full count.
+done. In Oh My Pi, `updateWidget` uses a rows component fitted at dock render time: the default compact count and next open step use at most two rows. `/plannotator-checklist compact|full|hide` changes the OMP display only, with no execution or prompt changes. `setWidget` only; the status line keeps the full count.
 
 **A prompt waiting in the terminal (Inbox).** While any blocking UI prompt is
 up (`ui_prompt_start` / `ui_prompt_end`, Pi 0.84+: an extension's confirm,

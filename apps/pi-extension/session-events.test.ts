@@ -97,7 +97,7 @@ function fakeSession<T>(url: string): { session: BrowserDecisionSession<T>; deci
 	return { session: { url, waitForDecision: () => decision, stop }, decide, stop };
 }
 
-function createPi(options: { busWorks?: boolean } = {}) {
+function createPi(options: { busWorks?: boolean; omp?: boolean } = {}) {
 	const busWorks = options.busWorks ?? true;
 	const cwd = makeTempDir("plannotator-session-events-");
 	writeFileSync(join(cwd, "notes.md"), "# Notes\n\nSome text.\n");
@@ -115,6 +115,8 @@ function createPi(options: { busWorks?: boolean } = {}) {
 	/** Every message the extension put into the conversation (what the model reads), in order. */
 	const conversation: unknown[] = [];
 	const widgets: Array<string[] | undefined> = [];
+	const widgetRenderers: Array<((width: number) => string[]) | undefined> = [];
+	const statuses: Array<string | undefined> = [];
 	const reviews: Array<{ kind: string; decide: Decide<any>; stop: () => void }> = [];
 	let tools = new Map<string, ToolDefinition>();
 	let handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
@@ -168,9 +170,12 @@ function createPi(options: { busWorks?: boolean } = {}) {
 		},
 		ui: {
 			notify: () => undefined,
-			setStatus: () => undefined,
-			setWidget: (key: string, lines: string[] | undefined) => {
-				if (key === "plannotator-progress") widgets.push(lines);
+			setStatus: (key: string, text: string | undefined) => { if (key === "plannotator") statuses.push(text); },
+			setWidget: (key: string, content: string[] | undefined | (() => { render(width: number): string[] })) => {
+				if (key !== "plannotator-progress") return;
+				const render = typeof content === "function" ? content().render : undefined;
+				widgetRenderers.push(render);
+				widgets.push(render ? render(80) : Array.isArray(content) ? content : undefined);
 			},
 			theme: {
 				bold: (text: string) => text,
@@ -192,6 +197,7 @@ function createPi(options: { busWorks?: boolean } = {}) {
 			stale = true;
 		};
 		const pi = {
+			...(options.omp ? { arktype: {}, pi: {} } : {}),
 			events: {
 				on: (channel: string, handler: (data: unknown) => void) => {
 					guard();
@@ -258,6 +264,8 @@ function createPi(options: { busWorks?: boolean } = {}) {
 		requests,
 		conversation,
 		widgets,
+		widgetRenderers,
+		statuses,
 		reviews,
 		ctx,
 		async start() {
@@ -615,4 +623,46 @@ describe("the checklist widget keeps the next open item in view (#1412)", () => 
 		expect(sent).not.toContain("☐");
 		expect(sent).not.toContain("☑");
 	});
+});
+
+test("OMP uses compact physical rows and can hide or expand without losing plan progress", async () => {
+	const pi = createPi({ omp: true });
+	const descriptions = Array.from({ length: 12 }, (_, i) => `- [ ] Step ${i + 1} — ${"很长的描述 👩‍💻 with wide text ".repeat(12)}`);
+	writeFileSync(join(pi.ctx.cwd, "PLAN.md"), `# Plan\n\n${descriptions.join("\n")}\n`);
+	await pi.start();
+	await pi.command("plannotator-plan-mode");
+	await pi.tool("plannotator_submit_plan", { filePath: "PLAN.md" });
+	await pi.decide(0, { approved: true });
+	const sentBefore = pi.conversation.length;
+	expect(pi.widgets.at(-1)).toHaveLength(2);
+	const compact = pi.widgetRenderers.at(-1);
+	expect(compact).toBeDefined();
+	for (const width of [8, 24, 45, 80]) {
+		const rows = compact!(width);
+		expect(rows).toHaveLength(2);
+		expect(rows.every(row => Bun.stringWidth(row) <= width)).toBe(true);
+		expect(rows.join("\n")).not.toContain("�");
+	}
+	expect(compact!(45)[0]).toContain("0/12");
+	expect(compact!(45)[1]).toContain("Step 1");
+	await pi.command("plannotator-checklist", "hide");
+	expect(pi.widgets.at(-1)).toBeUndefined();
+	await pi.tool("plannotator_mark_done", { step: 1 });
+	expect(pi.statuses.at(-1)).toContain("1/12");
+	expect(pi.widgets.at(-1)).toBeUndefined();
+	await pi.command("plannotator-checklist", "full");
+	const full = pi.widgetRenderers.at(-1)!;
+	expect(full(24)).toHaveLength(10);
+	expect(full(24).every(row => Bun.stringWidth(row) <= 24)).toBe(true);
+	expect(full(45)[0]).toContain("☑");
+	expect(full(45)[1]).toContain("Step 2");
+	await pi.command("plannotator-checklist", "compact");
+	expect(pi.widgetRenderers.at(-1)!(45)[1]).toContain("Step 2");
+	for (let step = 2; step <= 12; step++) await pi.tool("plannotator_mark_done", { step });
+	expect(pi.widgetRenderers.at(-1)!(45)).toHaveLength(1);
+	expect(pi.widgetRenderers.at(-1)!(45)[0]).toContain("12/12");
+	expect(pi.statuses.at(-1)).toContain("12/12");
+	const sent = JSON.stringify(pi.conversation.slice(sentBefore));
+	expect(sent).not.toContain("☐");
+	expect(sent).not.toContain("☑");
 });

@@ -417,7 +417,7 @@ The Plannotator archive browser is available through the shared event API as `ar
 
 ### Progress tracking
 
-During execution, the agent marks completed steps with `[DONE:n]` markers. Progress is shown in the status line and as a checklist widget in the terminal. Pi shows at most 10 lines of a widget, so a longer checklist shows 10 items that keep the next open step in view: the first 10 until that step is past them, then a window that moves down one item per completed step. The status line keeps the full count (`📋 12/15`).
+During execution, the agent marks completed steps with `[DONE:n]` markers. Progress is shown in the status line and as a checklist widget in the terminal. Pi shows at most 10 lines of a widget, so a longer checklist shows 10 items that keep the next open step in view: the first 10 until that step is past them, then a window that moves down one item per completed step. The status line keeps the full count (`📋 12/15`). In Oh My Pi the widget defaults to a compact count and next open step, with each line fitted to the current dock width. Use `/plannotator-checklist full` to show the ten-item window (one row per item), `compact` to return to two rows, or `hide` to leave only the status line. These choices do not change execution or the approved plan.
 
 ## Commands
 

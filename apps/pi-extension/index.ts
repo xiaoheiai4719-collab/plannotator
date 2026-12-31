@@ -95,7 +95,7 @@ import {
 	type PlannotatorSessionAction,
 	type SessionEventHandle,
 } from "./session-events.ts";
-import { checklistWindow } from "./checklist-window.ts";
+import { checklistWindow, ompChecklistRows, type OmpChecklistMode } from "./checklist-window.ts";
 import { isBrowserSessionStoppedError } from "./browser-session-error.ts";
 import { classifyAnnotateOutcome } from "./annotate-outcome.ts";
 import { classifyReviewOutcome } from "./review-outcome.ts";
@@ -506,6 +506,7 @@ export default function plannotator(pi: ExtensionAPI, deps: PlannotatorExtension
 	 */
 	let approvedPlanContent: string | null = null;
 	let checklistItems: ChecklistItem[] = [];
+	let ompChecklistMode: OmpChecklistMode = "compact";
 	let savedState: SavedPhaseState | null = null;
 	let settingPhaseModel: { provider: string; id: string } | null = null;
 	let phaseAddedTools: string[] = [];
@@ -626,6 +627,15 @@ export default function plannotator(pi: ExtensionAPI, deps: PlannotatorExtension
 
 	function updateWidget(ctx: ExtensionContext): void {
 		if (phase === "executing" && checklistItems.length > 0) {
+			if (piHost === "oh-my-pi") {
+				const mode = ompChecklistMode;
+				if (mode === "hide") ctx.ui.setWidget("plannotator-progress", undefined);
+				else ctx.ui.setWidget("plannotator-progress", () => ({
+					render: (width) => ompChecklistRows(checklistItems, mode, width),
+					invalidate() {},
+				}));
+				return;
+			}
 			// Pi draws at most 10 lines of a widget (#1412): show the 10 items
 			// around the next open one, so what the agent works on stays in view.
 			// UI only: setWidget never reaches the conversation or the prompt.
@@ -647,7 +657,7 @@ export default function plannotator(pi: ExtensionAPI, deps: PlannotatorExtension
 	/**
 	 * Mirror the checklist into an editable todo provider, when one is present.
 	 *
-	 * Additive by design: the progress widget above stays exactly as it was.
+	 * Additive by design: the progress widget above remains independent of the provider.
 	 * pi-todos renders its list on demand in `/todos` and has no live surface,
 	 * so replacing the widget with it would trade a visible tracker for files
 	 * behind a keystroke. Failures are swallowed after one notification —
@@ -964,6 +974,19 @@ export default function plannotator(pi: ExtensionAPI, deps: PlannotatorExtension
 		description: "Toggle plannotator planning mode",
 		handler: async (_args, ctx) => {
 			await togglePlanMode(ctx);
+		},
+	});
+
+	if (piHost === "oh-my-pi") pi.registerCommand("plannotator-checklist", {
+		description: "Set the progress widget to compact, full or hide",
+		handler: async (args, ctx) => {
+			const mode = args.trim();
+			if (mode !== "compact" && mode !== "full" && mode !== "hide") {
+				ctx.ui.notify("Usage: /plannotator-checklist compact|full|hide", "info");
+				return;
+			}
+			ompChecklistMode = mode;
+			updateWidget(ctx);
 		},
 	});
 
